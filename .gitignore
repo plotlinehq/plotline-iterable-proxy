@@ -1,0 +1,11 @@
+# Local build output and test tooling
+build/
+harness/
+node_modules/
+
+# Terraform: state and local settings can hold secrets and account details
+.terraform/
+*.tfstate*
+*.auto.tfvars
+terraform.tfvars
+*.plan
