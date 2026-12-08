@@ -1,7 +1,11 @@
-# Iterable PII proxy
+# Plotline Iterable Proxy
 
-A small AWS Lambda that you deploy in **your own AWS account**. It sits between
-Plotline and Iterable:
+Use Plotline with Iterable without giving Plotline your Iterable API key or your
+users' personal data.
+
+This is a small AWS Lambda that you deploy in **your own AWS account** with one
+Terraform command. It sits between Plotline and Iterable and removes personal
+data (PII) from everything Plotline receives:
 
 ```
 Plotline  --(proxy key)-->  this Lambda  --(your Iterable key)-->  Iterable
@@ -14,6 +18,34 @@ Iterable  --(webhook)---->  this Lambda  --(email removed)------>  Plotline
 - You can read all of the code: six files under `src/`. Nothing is installed from npm; the only
   library used is the AWS SDK that the Lambda runtime already includes.
 - The Lambda has a public URL. Every request to it must carry the proxy key in the `Api-Key` header.
+
+## Contents
+
+- [Quick start](#quick-start)
+- [What Plotline can and cannot do through the proxy](#what-plotline-can-and-cannot-do-through-the-proxy)
+- [What the filter removes](#what-the-filter-removes)
+- [Email to user ID table](#email-to-user-id-table)
+- [Settings you control](#settings-you-control-terraformterraformtfvars)
+- [Deploy](#deploy)
+- [Security notes](#security-notes)
+- [Verify it yourself](#verify-it-yourself)
+- [Limits](#limits)
+- [Update](#update)
+- [Remove](#remove)
+
+## Quick start
+
+```
+git clone https://github.com/plotlinehq/plotline-iterable-proxy.git
+cd plotline-iterable-proxy/terraform
+export AWS_REGION=us-east-1
+terraform init
+terraform apply
+```
+
+Then store your Iterable key, run the check script, send Plotline the proxy URL
+and proxy key, and route Iterable's webhooks through the proxy. Each step is
+described under [Deploy](#deploy).
 
 ## What Plotline can and cannot do through the proxy
 
@@ -100,7 +132,7 @@ allowed_user_fields = ["plan", "signupDate"]
 | `iterable_region` | `US` or `EU`. |
 | `plotline_webhook_url` | The Plotline callback URL Plotline gives you. Leave empty to disable webhook forwarding. |
 | `aws_region` | AWS region to deploy to. Default `us-east-1`. This setting decides the region, not your AWS CLI default. |
-| `name` | Prefix for every resource name. Default `iterable-pii-proxy`. |
+| `name` | Prefix for every resource name. Default `plotline-iterable-proxy`. |
 | `secret_recovery_window_days` | How long AWS keeps a deleted secret. Default `0`: removed at once. See "Remove". |
 | `memory_mb`, `log_retention_days`, `tags` | Lambda memory (default 512), log retention (default 14 days), tags for all resources. |
 
@@ -122,15 +154,19 @@ export AWS_REGION=us-east-1
 ### 1. Create the resources
 
 ```
-cd terraform
+git clone https://github.com/plotlinehq/plotline-iterable-proxy.git
+cd plotline-iterable-proxy/terraform
 terraform init
 terraform apply
 ```
 
+The commands in the following steps are run from this `terraform` folder.
+
 Terraform lists 12 resources and asks you to type `yes`. It takes about a minute
 and creates the Lambda with its public URL and permissions, the DynamoDB table,
 two secrets, an IAM role with its policy, and a log group. Nothing has to be
-created by hand.
+created by hand. The DynamoDB table is billed per request and the Lambda per
+use; nothing runs while the proxy is idle.
 
 Terraform state is a local file, `terraform/terraform.tfstate`. It contains the
 proxy key in readable form, so keep it private or use an encrypted remote backend.
@@ -234,8 +270,26 @@ aws lambda wait function-updated --function-name "$(terraform output -raw functi
 The old key can still be accepted for a few seconds after this. Run the check
 from step 3 again to confirm.
 
-If a request fails with `502`, the cause is in the Lambda's CloudWatch log group
-(`/aws/lambda/iterable-pii-proxy`).
+### If something fails
+
+Run the check from step 3 first; it names the part that is broken. If a request
+fails with `502`, the cause is in the Lambda's CloudWatch log group, named
+`/aws/lambda/` followed by the function name (`terraform output -raw function_name`).
+For anything else, contact your Plotline account team.
+
+## Security notes
+
+- **Your Iterable key** exists only in your Secrets Manager and in the Lambda's memory.
+  It is never returned by any route and never written to logs.
+- **The Lambda URL is public.** The proxy key is what protects it, so treat that
+  key like a password and replace it if it may have leaked (see "Changing a key later").
+- **The webhook route takes no proxy key**, because Iterable cannot send one. The
+  proxy strips personal data and forwards; Plotline accepts the forwarded webhook
+  only with the secret header it gave you.
+- **Terraform state** holds the proxy key in readable form. Keep the state file private.
+- **Logs** record row counts per request, the path of any refused request and the
+  message of any error. Rows are not logged, and the logs stay in your account.
+- **The email to user ID table** stores SHA-256 hashes of emails, not emails.
 
 ## Verify it yourself
 
@@ -248,11 +302,18 @@ node --test test/proxy.test.mjs
 The tests feed the filter rows containing emails, names, phone numbers, device
 tokens and bank details and assert none of them appear in the output. They cover
 the request rules, the health report and the filter (`proxy.mjs`, `health.mjs`,
-`sanitize.mjs`); the check script
-in "Deploy" step 3 covers the deployed Lambda.
+`sanitize.mjs`). The check script in "Deploy" step 3 covers the deployed Lambda.
 
-CloudWatch logs record row counts per request and the path of any refused
-request, never row contents.
+All of the code that runs in your account is in `src/`:
+
+| File | What it does |
+|---|---|
+| `index.mjs` | Lambda entry point: reads the two secrets and the settings. |
+| `lambda.mjs` | Turns a Lambda URL request into a proxy request and streams the answer back. |
+| `proxy.mjs` | The rules: which requests are allowed, refused, or rewritten. |
+| `sanitize.mjs` | The filter that removes personal data. |
+| `identity.mjs` | The email to user ID table. |
+| `health.mjs` | The health report. |
 
 ## Limits
 
@@ -267,6 +328,17 @@ request, never row contents.
   every response, because the ID cannot be passed on without leaking the address.
 - Email templates reach Plotline without their sender address, so the sender
   has to be set again in Plotline for a template imported from Iterable.
+
+## Update
+
+To take a newer version of the proxy, pull the repository and apply again. Your
+keys, URL and settings stay the same.
+
+```
+git pull
+cd terraform
+terraform apply
+```
 
 ## Remove
 

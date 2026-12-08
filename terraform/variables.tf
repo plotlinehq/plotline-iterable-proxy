@@ -1,7 +1,7 @@
 variable "name" {
   description = "Name prefix for every resource this module creates."
   type        = string
-  default     = "iterable-pii-proxy"
+  default     = "plotline-iterable-proxy"
 }
 
 variable "aws_region" {
