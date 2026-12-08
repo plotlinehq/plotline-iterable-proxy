@@ -17,3 +17,8 @@ output "proxy_key_secret_name" {
   description = "Read the proxy key from this secret and give it to Plotline."
   value       = aws_secretsmanager_secret.proxy_key.name
 }
+
+output "function_name" {
+  description = "Name of the proxy Lambda function."
+  value       = aws_lambda_function.proxy.function_name
+}

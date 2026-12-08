@@ -11,7 +11,7 @@ Iterable  --(webhook)---->  this Lambda  --(email removed)------>  Plotline
 - Your Iterable API key is stored in your AWS Secrets Manager. Plotline never sees it.
 - Plotline gets a separate proxy key that only works against this Lambda.
 - Every response is filtered inside the Lambda before it leaves your account.
-- You can read all of the code: five files under `src/`. Nothing is installed from npm; the only
+- You can read all of the code: six files under `src/`. Nothing is installed from npm; the only
   library used is the AWS SDK that the Lambda runtime already includes.
 - The Lambda has a public URL. Every request to it must carry the proxy key in the `Api-Key` header.
 
@@ -25,6 +25,7 @@ Iterable  --(webhook)---->  this Lambda  --(email removed)------>  Plotline
 | Members of a list (`/api/lists/getUsers`) | Returns user IDs only. When Iterable reports a member by email, the proxy converts it to the user ID inside your account (see "Email to user ID table"). A member with no user ID is left out. |
 | One user's profile (`/api/users/byUserId/{id}`) | Returned after filtering (see below). |
 | Export of users and events (`/api/export/data.json`) | Each row is filtered (see below). Only `user`, `customEvent`, `purchase`, `emailSubscribe`, `emailUnSubscribe` can be exported. |
+| Health report (`GET /health`) | Says which parts of the proxy work and how it is set up. Contains no Iterable data. |
 | Look up a user by email, export jobs, deletes, anything else | Refused with `403`. |
 
 ## What the filter removes
@@ -126,16 +127,18 @@ terraform init
 terraform apply
 ```
 
-This creates 12 resources and takes about a minute: the Lambda and its public
-URL, the DynamoDB table, two secrets, an IAM role, and a log group. Nothing has
-to be created by hand.
+Terraform lists 12 resources and asks you to type `yes`. It takes about a minute
+and creates the Lambda with its public URL and permissions, the DynamoDB table,
+two secrets, an IAM role with its policy, and a log group. Nothing has to be
+created by hand.
 
 Terraform state is a local file, `terraform/terraform.tfstate`. It contains the
 proxy key in readable form, so keep it private or use an encrypted remote backend.
 
 ### 2. Store your Iterable key
 
-Until this step is done, every request to the proxy returns `502`.
+Until this step is done, the proxy answers `503` (`PiiProxyNotConfigured`). The key is
+picked up on the next request after you store it.
 
 ```
 aws secretsmanager put-secret-value \
@@ -153,13 +156,29 @@ export PROXY_KEY="$(aws secretsmanager get-secret-value --secret-id "$(terraform
 node ../scripts/check.mjs
 ```
 
-The script sends three read-only requests and prints `PASS` or `FAIL` for each:
+The script sends four read-only requests and prints `PASS` or `FAIL` for each line:
 
-| Check | Expected | If it fails |
-|---|---|---|
-| Request without the proxy key | `401` | - |
-| Look up a user by email | `403` | `401`: `PROXY_KEY` is wrong |
-| Read lists from Iterable | `200`, no email address in the response | `502`: step 2 is not done. `401`: the Iterable key is wrong |
+```
+PASS  A request without the proxy key is refused (HTTP 401, expected 401)
+PASS  Looking a user up by email is blocked (HTTP 403, expected 403)
+PASS  Health: iterableKey (stored)
+PASS  Health: iterableApi (Iterable accepted the key)
+PASS  Health: identityTable (the email to user ID table answered)
+INFO  read-only: false, webhook forwarding: false, Iterable region: US
+PASS  Lists are read from Iterable through the proxy (HTTP 200, no email address)
+All checks passed. The proxy is ready to hand to Plotline.
+```
+
+| Line that fails | Meaning |
+|---|---|
+| `Health: iterableKey` | Step 2 is not done. |
+| `Health: iterableApi` | Iterable rejected the key you stored, or could not be reached. |
+| `Health: identityTable` | The Lambda cannot read the DynamoDB table. |
+| `Health report (HTTP 401 ...)` | `PROXY_KEY` is wrong. |
+
+The health lines come from `GET /health` on the proxy, which needs the proxy key
+like every other route. It returns `200` when every part works and `503` when one
+does not. It does not send a message and does not test webhook delivery.
 
 ### 4. Give Plotline two things
 
@@ -183,20 +202,40 @@ through the proxy. In this order:
 3. In Iterable, point the system webhook at `terraform output -raw webhook_url` and
    add the header Plotline gave you (`Authorization` or `x-plotline-webhook-secret`).
    The proxy forwards only those two headers to Plotline, unchanged. The webhook
-   route does not use the proxy key.
+   route does not use the proxy key, and the proxy does not check the secret
+   header itself: Plotline checks it and rejects a webhook without it.
 
 ### Changing a key later
 
+To replace the Iterable key, repeat step 2. To replace the proxy key:
+
+```
+aws secretsmanager put-secret-value \
+  --secret-id "$(terraform output -raw proxy_key_secret_name)" \
+  --secret-string "$(openssl rand -hex 24)"
+```
+
+Terraform does not undo this. Send Plotline the new proxy key (step 4).
+
 The Lambda reads both secrets once and keeps them while it stays warm. After you
-change the Iterable key or the proxy key, force a reload:
+change a key that was already stored, force a reload:
 
 ```
 aws lambda update-function-configuration \
-  --function-name iterable-pii-proxy \
-  --description "keys changed $(date +%s)"
+  --function-name "$(terraform output -raw function_name)" \
+  --description "keys changed $(date +%s)" > /dev/null
+aws lambda wait function-updated --function-name "$(terraform output -raw function_name)"
 ```
 
+The old key can still be accepted for a few seconds after this. Run the check
+from step 3 again to confirm.
+
+If a request fails with `502`, the cause is in the Lambda's CloudWatch log group
+(`/aws/lambda/iterable-pii-proxy`).
+
 ## Verify it yourself
+
+From the repository root:
 
 ```
 node --test test/proxy.test.mjs
@@ -204,7 +243,8 @@ node --test test/proxy.test.mjs
 
 The tests feed the filter rows containing emails, names, phone numbers, device
 tokens and bank details and assert none of them appear in the output. They cover
-the request rules and the filter (`proxy.mjs`, `sanitize.mjs`); the check script
+the request rules, the health report and the filter (`proxy.mjs`, `health.mjs`,
+`sanitize.mjs`); the check script
 in "Deploy" step 3 covers the deployed Lambda.
 
 CloudWatch logs record row counts per request and the path of any refused
@@ -232,6 +272,8 @@ terraform destroy
 ```
 
 The two secrets are deleted at once, so you can deploy again straight away.
+A new deployment has a new proxy URL and a new proxy key and an empty Iterable
+key: repeat steps 2 to 4 and send Plotline the new values.
 If you set `secret_recovery_window_days` above 0, AWS keeps the deleted secrets
 for that many days and `terraform apply` fails during that time because the
 names are still taken.

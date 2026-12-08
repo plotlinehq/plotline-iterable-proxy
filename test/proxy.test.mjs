@@ -501,3 +501,88 @@ test('compression: streamed bodies are gzipped only when the caller accepts it, 
   const failing = compressIfAccepted({ 'accept-encoding': 'gzip' }, { status: 200, headers: {}, body: broken() });
   await assert.rejects(collect(failing.body), /malformed row/);
 });
+
+const healthyResponder = () => fakeResponse(200, '{"channels":[{"id":1,"name":"Marketing by sana.k@example.com"}]}');
+
+test('health: all parts working gives 200 and reports settings, with no Iterable data in the body', async () => {
+  const { deps, calls } = depsWith(healthyResponder, {
+    identityStore: fakeStore(),
+    readOnly: true,
+    webhookForwardUrl: 'https://plotline.example/v1/iterable/p1',
+    iterableBaseUrl: 'https://api.eu.iterable.com',
+  });
+  const result = await handle(request('GET', '/health'), deps);
+  const body = JSON.parse(result.body);
+  assert.equal(result.status, 200);
+  assert.equal(body.ok, true);
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(body.checks).map(([name, check]) => [name, check.ok])),
+    { iterableKey: true, iterableApi: true, identityTable: true },
+  );
+  assert.deepEqual(body.settings, { readOnly: true, webhookForwarding: true, iterableRegion: 'EU' });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://api.eu.iterable.com/api/channels');
+  assert.equal(calls[0].init.headers['Api-Key'], 'real-iterable-key');
+  for (const leaked of ['Marketing', 'sana', 'plotline.example', 'real-iterable-key', PROXY_KEY]) {
+    assert.equal(result.body.includes(leaked), false, `leaked ${leaked}`);
+  }
+});
+
+test('health: needs the proxy key', async () => {
+  const { deps, calls } = depsWith(healthyResponder);
+  const result = await handle(request('GET', '/health', { headers: {} }), deps);
+  assert.equal(result.status, 401);
+  assert.equal(calls.length, 0);
+});
+
+test('health: Iterable key not stored is reported without calling Iterable, and other routes say so too', async () => {
+  const { deps, calls } = depsWith(healthyResponder, { iterableApiKey: '', identityStore: fakeStore() });
+  const health = await handle(request('GET', '/health'), deps);
+  const body = JSON.parse(health.body);
+  assert.equal(health.status, 503);
+  assert.equal(body.ok, false);
+  assert.equal(body.checks.iterableKey.ok, false);
+  assert.equal(body.checks.iterableApi.ok, false);
+  assert.equal(body.checks.identityTable.ok, true);
+  const read = await handle(request('GET', '/api/lists'), deps);
+  assert.equal(read.status, 503);
+  assert.equal(JSON.parse(read.body).code, 'PiiProxyNotConfigured');
+  assert.equal(calls.length, 0);
+});
+
+test('health: a key Iterable rejects, or an unreachable Iterable, fails the check instead of crashing', async () => {
+  const rejected = depsWith(() => fakeResponse(401, '{"msg":"Invalid API key"}'), { identityStore: fakeStore() });
+  const rejectedBody = JSON.parse((await handle(request('GET', '/health'), rejected.deps)).body);
+  assert.equal(rejectedBody.ok, false);
+  assert.equal(rejectedBody.checks.iterableKey.ok, true);
+  assert.equal(rejectedBody.checks.iterableApi.ok, false);
+  assert.match(rejectedBody.checks.iterableApi.detail, /401/);
+
+  const down = depsWith(() => {
+    throw new Error('connect ETIMEDOUT 10.0.0.1');
+  });
+  const downResult = await handle(request('GET', '/health'), down.deps);
+  assert.equal(downResult.status, 503);
+  assert.equal(JSON.parse(downResult.body).checks.iterableApi.ok, false);
+});
+
+test('health: an unreachable table fails the check; no table is reported as switched off', async () => {
+  const brokenStore = {
+    lookup: async () => {
+      throw new Error('AccessDeniedException: not authorized');
+    },
+    save: async () => {},
+  };
+  const broken = depsWith(healthyResponder, { identityStore: brokenStore });
+  const brokenResult = await handle(request('GET', '/health'), broken.deps);
+  const brokenBody = JSON.parse(brokenResult.body);
+  assert.equal(brokenResult.status, 503);
+  assert.equal(brokenBody.checks.identityTable.ok, false);
+  assert.equal(brokenBody.checks.iterableApi.ok, true);
+
+  const none = depsWith(healthyResponder, { identityStore: null });
+  const noneBody = JSON.parse((await handle(request('GET', '/health'), none.deps)).body);
+  assert.equal(noneBody.ok, true);
+  assert.equal(noneBody.checks.identityTable.ok, true);
+  assert.match(noneBody.checks.identityTable.detail, /not configured/);
+});

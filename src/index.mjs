@@ -22,14 +22,22 @@ async function loadDeps() {
   const secrets = new SecretsManagerClient({});
   const readSecret = async (arn) =>
     ((await secrets.send(new GetSecretValueCommand({ SecretId: arn }))).SecretString || '').trim();
+  // A secret with no value yet is how a fresh deployment looks before the customer stores the Iterable key.
+  const readOptionalSecret = async (arn) => {
+    try {
+      return await readSecret(arn);
+    } catch (error) {
+      if (error.name === 'ResourceNotFoundException') return '';
+      throw error;
+    }
+  };
   const [iterableApiKey, proxyKey] = await Promise.all([
-    readSecret(process.env.ITERABLE_KEY_SECRET_ARN),
+    readOptionalSecret(process.env.ITERABLE_KEY_SECRET_ARN),
     readSecret(process.env.PROXY_KEY_SECRET_ARN),
   ]);
-  if (!iterableApiKey || !proxyKey)
-    throw new Error('Both the Iterable key and the proxy key secrets must have a value');
+  if (!proxyKey) throw new Error('The proxy key secret must have a value');
 
-  cachedDeps = Object.freeze({
+  const deps = Object.freeze({
     iterableBaseUrl: process.env.ITERABLE_BASE_URL,
     iterableApiKey,
     proxyKey,
@@ -42,7 +50,9 @@ async function loadDeps() {
     // Counts only. Row contents are never logged.
     log: (entry) => console.log(JSON.stringify(entry)),
   });
-  return cachedDeps;
+  // Not kept while the Iterable key is missing, so it is picked up as soon as it is stored.
+  if (iterableApiKey) cachedDeps = deps;
+  return deps;
 }
 
 export const handler = createHandler(loadDeps);

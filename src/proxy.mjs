@@ -3,6 +3,7 @@
 
 import { timingSafeEqual } from 'node:crypto';
 
+import { checkHealth } from './health.mjs';
 import { sanitizeEvent, sanitizeUser, sanitizeWebhook, userIdIsPersonal } from './sanitize.mjs';
 
 const JSON_HEADERS = { 'content-type': 'application/json' };
@@ -29,6 +30,7 @@ const LIST_USERS_ROUTE = '/api/lists/getUsers';
 const EXPORT_ROUTE = '/api/export/data.json';
 const USER_ROUTE = /^\/api\/users\/byUserId\/[^/]+$/;
 const WEBHOOK_ROUTE = '/webhook';
+const HEALTH_ROUTE = '/health';
 // Called by this function only; Plotline cannot reach it (see the route list in handle).
 const EMAIL_LOOKUP_ROUTE = '/api/users/getByEmail';
 const MEMBER_BATCH = 100;
@@ -314,6 +316,13 @@ export async function handle(request, deps) {
 
   if (!keysMatch(request.headers['api-key'], deps.proxyKey)) {
     return json(401, { msg: 'Invalid API key', code: 'BadApiKey' });
+  }
+  if (method === 'GET' && path === HEALTH_ROUTE) {
+    const health = await checkHealth(deps);
+    return json(health.status, health.body);
+  }
+  if (!deps.iterableApiKey) {
+    return json(503, { msg: 'The Iterable key is not stored in the PII proxy yet', code: 'PiiProxyNotConfigured' });
   }
   const routes = createRoutes(deps);
   if (method === 'GET') {
