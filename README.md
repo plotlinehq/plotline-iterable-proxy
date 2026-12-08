@@ -17,7 +17,17 @@ Iterable  --(webhook)---->  this Lambda  --(email removed)------>  Plotline
 - Every response is filtered inside the Lambda before it leaves your account.
 - You can read all of the code: six files under `src/`. Nothing is installed from npm; the only
   library used is the AWS SDK that the Lambda runtime already includes.
-- The Lambda has a public URL. Every request to it must carry the proxy key in the `Api-Key` header.
+- The Lambda has a public URL, protected by the proxy key.
+
+### Headers
+
+| Call | Header | Who sets it |
+|---|---|---|
+| Plotline (or you) calling any proxy route, including `/health` | `Api-Key: <proxy key>`. Without it the proxy answers `401`. | Plotline. You only need it for the check script or your own tests. |
+| Iterable calling the proxy's `/webhook` | `x-plotline-webhook-secret: <secret>`, or Basic auth with the secret as the password. No proxy key. | You, once, in Iterable's webhook settings. Plotline gives you the secret. |
+
+The proxy passes the webhook header on to Plotline unchanged, and Plotline rejects
+a webhook without it.
 
 ## Contents
 
@@ -244,7 +254,8 @@ In this order:
 2. Put the callback URL in `terraform/terraform.tfvars` as `plotline_webhook_url = "..."` and run `terraform apply` again.
    Without this, `/webhook` answers `404`.
 3. In Iterable, point the system webhook at `terraform output -raw webhook_url` and
-   add the header Plotline gave you (`Authorization` or `x-plotline-webhook-secret`).
+   add the secret Plotline gave you, either as the header `x-plotline-webhook-secret`
+   or as Basic auth with the secret as the password (see "Headers").
    The proxy forwards only those two headers to Plotline, unchanged. The webhook
    route does not use the proxy key, and the proxy does not check the secret
    header itself: Plotline checks it and rejects a webhook without it.
