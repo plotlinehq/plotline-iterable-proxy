@@ -131,7 +131,7 @@ allowed_user_fields = ["plan", "signupDate"]
 | `read_only` | If `true`, sends and profile writes are refused; Plotline can only read. Useful for a first trial. |
 | `iterable_region` | `US` or `EU`. |
 | `plotline_webhook_url` | The Plotline callback URL Plotline gives you. Leave empty to disable webhook forwarding. |
-| `aws_region` | AWS region to deploy to. Default `us-east-1`. This setting decides the region, not your AWS CLI default. |
+| `aws_region` | AWS region to deploy to. Leave it out to use `AWS_REGION` from your shell (see "Before you start"). |
 | `name` | Prefix for every resource name. Default `plotline-iterable-proxy`. |
 | `secret_recovery_window_days` | How long AWS keeps a deleted secret. Default `0`: removed at once. See "Remove". |
 | `memory_mb`, `log_retention_days`, `tags` | Lambda memory (default 512), log retention (default 14 days), tags for all resources. |
@@ -144,12 +144,14 @@ allowed_user_fields = ["plan", "signupDate"]
 - AWS credentials that can create a Lambda function, an IAM role, a DynamoDB table,
   Secrets Manager secrets and a CloudWatch log group.
 - A server-side Iterable API key for your project.
-- Everything is created in `us-east-1` unless you set `aws_region`. The `aws` commands
-  below must use the same region, so set it once:
+- Choose the AWS region and set it once in your shell. Terraform and the `aws`
+  commands below both use it, so they always agree:
 
 ```
-export AWS_REGION=us-east-1
+export AWS_REGION=us-east-1   # or eu-west-1, ap-south-1, ...
 ```
+
+  Use the same shell for every step. In a new shell, set it again first.
 
 ### 1. Create the resources
 
@@ -162,7 +164,9 @@ terraform apply
 
 The commands in the following steps are run from this `terraform` folder.
 
-Terraform lists 12 resources and asks you to type `yes`. It takes about a minute
+Terraform lists 12 resources and asks you to type `yes`. Before you do, check the
+`aws_region` line under "Changes to Outputs": it is the region everything will be
+created in. It takes about a minute
 and creates the Lambda with its public URL and permissions, the DynamoDB table,
 two secrets, an IAM role with its policy, and a log group. Nothing has to be
 created by hand. The DynamoDB table is billed per request and the Lambda per

@@ -7,9 +7,12 @@ terraform {
   }
 }
 
+# With aws_region unset, the provider takes the region from AWS_REGION or the AWS profile.
 provider "aws" {
   region = var.aws_region
 }
+
+data "aws_region" "current" {}
 
 locals {
   tags = merge({ Project = var.name }, var.tags)

@@ -22,3 +22,8 @@ output "function_name" {
   description = "Name of the proxy Lambda function."
   value       = aws_lambda_function.proxy.function_name
 }
+
+output "aws_region" {
+  description = "Region the proxy is deployed in."
+  value       = data.aws_region.current.region
+}

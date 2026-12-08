@@ -5,9 +5,9 @@ variable "name" {
 }
 
 variable "aws_region" {
-  description = "AWS region to deploy in."
+  description = "AWS region to deploy in. Leave unset to use the region of your AWS environment (AWS_REGION or your profile)."
   type        = string
-  default     = "us-east-1"
+  default     = null
 }
 
 variable "iterable_region" {
