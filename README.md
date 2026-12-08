@@ -191,10 +191,14 @@ echo "$PROXY_KEY"
 
 Send the key over a channel you trust; it is the only thing protecting the URL.
 
-### 5. Webhooks (optional)
+### 5. Webhooks
 
-Iterable's system webhooks contain the user's email, so they also have to pass
-through the proxy. In this order:
+Iterable's system webhooks report what happened to a message (delivered, opened,
+clicked, unsubscribed) and contain the user's email. They must reach Plotline
+through the proxy, never directly: a webhook pointed straight at Plotline would
+send the email outside your account. The deployment works for reads and sends
+before this step is done, but Plotline receives no such reports until it is.
+In this order:
 
 1. Ask Plotline for your callback URL and the webhook secret header.
 2. Put the callback URL in `terraform/terraform.tfvars` as `plotline_webhook_url = "..."` and run `terraform apply` again.
