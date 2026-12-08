@@ -69,9 +69,9 @@ variable "log_retention_days" {
 }
 
 variable "secret_recovery_window_days" {
-  description = "Days Secrets Manager keeps a deleted secret recoverable (0 deletes immediately)."
+  description = "Days Secrets Manager keeps a deleted secret recoverable (0 deletes immediately, so a redeploy can reuse the names)."
   type        = number
-  default     = 7
+  default     = 0
 }
 
 variable "tags" {
