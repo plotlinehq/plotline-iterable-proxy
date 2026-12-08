@@ -586,3 +586,15 @@ test('health: an unreachable table fails the check; no table is reported as swit
   assert.equal(noneBody.checks.identityTable.ok, true);
   assert.match(noneBody.checks.identityTable.detail, /not configured/);
 });
+
+test('webhook: a forwarded event is logged by name and status only', async () => {
+  const entries = [];
+  const { deps } = depsWith(() => fakeResponse(200, '{"success":true}'), {
+    webhookForwardUrl: 'https://plotline.example/v1/iterable/p1',
+    log: (entry) => entries.push(entry),
+  });
+  const body = JSON.stringify({ eventName: 'emailOpen', email: 'sana.k@example.com', userId: 'u_1001', dataFields: { messageId: 'm1' } });
+  const result = await handle(request('POST', '/webhook', { headers: {}, body }), deps);
+  assert.equal(result.status, 200);
+  assert.deepEqual(entries, [{ route: '/webhook', event: 'emailOpen', forwardedStatus: 200 }]);
+});

@@ -291,8 +291,8 @@ For anything else, contact your Plotline account team.
   proxy strips personal data and forwards; Plotline accepts the forwarded webhook
   only with the secret header it gave you.
 - **Terraform state** holds the proxy key in readable form. Keep the state file private.
-- **Logs** record row counts per request, the path of any refused request and the
-  message of any error. Rows are not logged, and the logs stay in your account.
+- **Logs** record row counts per request, the path of any refused request, the event
+  name and status of each forwarded webhook, and the message of any error. Rows are not logged, and the logs stay in your account.
 - **The email to user ID table** stores SHA-256 hashes of emails, not emails.
 
 ## Verify it yourself

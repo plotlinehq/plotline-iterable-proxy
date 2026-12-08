@@ -305,6 +305,8 @@ async function forwardWebhook(request, deps) {
     headers,
     body: JSON.stringify(clean),
   });
+  // Event name and Plotline's status only, so a delivery can be confirmed from the logs.
+  deps.log({ route: WEBHOOK_ROUTE, event: String(body.eventName || ''), forwardedStatus: response.status });
   return { status: response.status, headers: JSON_HEADERS, body: await response.text() };
 }
 
