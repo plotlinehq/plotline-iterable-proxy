@@ -46,7 +46,7 @@ a webhook without it.
 ## Quick start
 
 ```
-git clone https://github.com/plotlinehq/plotline-iterable-proxy.git
+git clone --branch v1.0.0 https://github.com/plotlinehq/plotline-iterable-proxy.git
 cd plotline-iterable-proxy/terraform
 export AWS_REGION=us-east-1
 terraform init
@@ -171,7 +171,7 @@ export AWS_REGION=us-east-1   # or eu-west-1, ap-south-1, ...
 ### 1. Create the resources
 
 ```
-git clone https://github.com/plotlinehq/plotline-iterable-proxy.git
+git clone --branch v1.0.0 https://github.com/plotlinehq/plotline-iterable-proxy.git
 cd plotline-iterable-proxy/terraform
 terraform init
 terraform apply
@@ -387,14 +387,23 @@ All of the code that runs in your account is in `src/`:
 
 ## Update
 
-To take a newer version of the proxy, pull the repository and apply again. Your
-keys, URL and settings stay the same.
+Each version is a git tag, and [CHANGELOG.md](CHANGELOG.md) lists what changed in it.
+Nothing changes in your account until you check out a new version and apply it.
+Your keys, URL and settings stay the same.
+
+From the repository folder, with the version you want in place of `v1.0.0`:
 
 ```
-git pull
+git fetch --tags
+git checkout v1.0.0
 cd terraform
+terraform init
+terraform plan
 terraform apply
 ```
+
+Read the plan before you type `yes`. Run this in the same folder you deployed from,
+because Terraform keeps its state there.
 
 ## Remove
 
