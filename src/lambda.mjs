@@ -4,17 +4,27 @@
 import { Readable } from 'node:stream';
 import { createGzip } from 'node:zlib';
 
-import { handle } from './proxy.mjs';
+import { acceptsGzip, handle } from './proxy.mjs';
+
+const KEEP_ALIVE_MS = 5000;
 
 // AWS cuts a streamed response at 200 MB. Row data compresses well, so a caller
 // that accepts gzip gets streamed bodies compressed. Short string bodies are left alone.
-export function compressIfAccepted(requestHeaders, result) {
-  const accepts = /\bgzip\b/i.test(requestHeaders['accept-encoding'] || '');
-  if (!accepts || typeof result.body === 'string') return result;
+export function compressIfAccepted(requestHeaders, result, keepAliveMs = KEEP_ALIVE_MS) {
+  if (!acceptsGzip(requestHeaders) || typeof result.body === 'string') return result;
   const source = Readable.from(result.body);
   const gzip = createGzip();
   // A failed row must still break the download, not end it cleanly.
   source.on('error', (error) => gzip.destroy(error));
+  // A front door closes a quiet download (Cloudflare: after about two minutes). The blank line, which
+  // row readers skip, and the flush keep it moving while Iterable is slow. Every chunk from the source
+  // is a whole row, so a blank line never lands inside one.
+  const timer = setInterval(() => {
+    if (gzip.writableEnded || gzip.destroyed) return;
+    gzip.write('\n');
+    gzip.flush();
+  }, keepAliveMs);
+  gzip.on('close', () => clearInterval(timer));
   return { ...result, headers: { ...result.headers, 'content-encoding': 'gzip' }, body: source.pipe(gzip) };
 }
 

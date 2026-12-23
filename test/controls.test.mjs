@@ -31,7 +31,7 @@ function setup(extra = {}, text = '') {
   };
   return { deps, calls, logs };
 }
-const get = (path, query = '', headers = {}) => ({ method: 'GET', path, query, body: '', headers: { 'api-key': PROXY_KEY, ...headers } });
+const get = (path, query = '', headers = {}) => ({ method: 'GET', path, query, body: '', headers: { 'api-key': PROXY_KEY, 'accept-encoding': 'gzip', ...headers } });
 const hook = (headers = {}) => ({ method: 'POST', path: '/webhook', query: '', headers, body: '{"eventName":"emailOpen","userId":"u_1"}' });
 const basic = (value) => `Basic ${Buffer.from(value).toString('base64')}`;
 const exportOf = (query) => get('/api/export/data.json', `dataTypeName=customEvent&${query}`);
@@ -151,4 +151,52 @@ test('usage store: one atomic counter per UTC day', async () => {
   assert.equal(await store.today(), 0);
   assert.deepEqual(sent[0].Key, { emailHash: { S: 'usage#2026-12-23' } });
   assert.match(sent[0].UpdateExpression, /^ADD rowCount/);
+});
+
+test('row downloads need gzip: without it a cut download looks complete, so it is refused before Iterable is called', async () => {
+  for (const path of ['/api/export/data.json', '/api/lists/getUsers']) {
+    const { deps, calls } = setup({}, events(2));
+    const query = path.includes('export') ? `dataTypeName=customEvent&${WINDOW}` : 'listId=1';
+    const result = await handle(get(path, query, { 'accept-encoding': 'identity' }), deps);
+    assert.equal(result.status, 406);
+    assert.equal(JSON.parse(result.body).code, 'PiiProxyGzipRequired');
+    assert.equal(calls.length, 0);
+  }
+});
+
+test('compression: a slow download keeps sending what it has instead of staying silent to the end', async () => {
+  globalThis.awslambda ??= { streamifyResponse: (fn) => fn };
+  const { compressIfAccepted } = await import('../src/lambda.mjs');
+  let finished = false;
+  async function* slow() {
+    yield 'row-1\n';
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    finished = true;
+    yield 'row-2\n';
+  }
+  const { body } = compressIfAccepted({ 'accept-encoding': 'gzip' }, { status: 200, headers: {}, body: slow() }, 20);
+  let early = 0;
+  const parts = [];
+  for await (const chunk of body) {
+    if (!finished) early += chunk.length;
+    parts.push(chunk);
+  }
+  assert.ok(early > 10, `only ${early} bytes (the gzip header) were sent before the end`);
+  const { gunzipSync } = await import('node:zlib');
+  const rows = gunzipSync(Buffer.concat(parts)).toString().split('\n').filter(Boolean);
+  assert.deepEqual(rows, ['row-1', 'row-2']);
+});
+
+test('compression: while no rows are ready, blank lines keep the connection busy', async () => {
+  const { compressIfAccepted } = await import('../src/lambda.mjs');
+  const { gunzipSync } = await import('node:zlib');
+  async function* silent() {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    yield 'row-1\n';
+  }
+  const { body } = compressIfAccepted({ 'accept-encoding': 'gzip' }, { status: 200, headers: {}, body: silent() }, 20);
+  const parts = [];
+  for await (const chunk of body) parts.push(chunk);
+  assert.ok(parts.length > 4, `only ${parts.length} chunks were sent`);
+  assert.match(gunzipSync(Buffer.concat(parts)).toString(), /^\n{3,}row-1\n$/);
 });

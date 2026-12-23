@@ -362,10 +362,18 @@ All of the code that runs in your account is in `src/`:
 - One request can run for at most 15 minutes (AWS Lambda limit).
 - Responses are streamed, so they are not limited to Lambda's 6 MB buffered
   response size. AWS still cuts a streamed response at 200 MB, so the proxy
-  compresses streamed responses (gzip) for callers that accept it; that limit
+  compresses exports and list reads (gzip); that limit
   then applies to the compressed size. An export too large for one request
   (200 MB compressed, or 15 minutes) arrives incomplete, and Plotline has to
   ask for a shorter time window.
+- Exports and list reads need the header `Accept-Encoding: gzip`, and get `406`
+  without it. AWS ends a broken stream like a finished one, so the missing end of
+  the gzip data is what tells the caller that rows are missing. The caller must
+  treat incomplete gzip data as an error. Plotline's sync does. Cloudflare unpacks
+  gzip for a caller that did not ask for it, which hides the missing end, so every
+  caller must send this header itself.
+- A slow download gets a blank line every 5 seconds, so a front door does not close
+  it as idle. Callers must skip blank lines. Plotline's sync does.
 - A user whose Iterable `userId` is itself an email address is left out of
   every response, because the ID cannot be passed on without leaking the address.
 - Email templates reach Plotline without their sender address, so the sender

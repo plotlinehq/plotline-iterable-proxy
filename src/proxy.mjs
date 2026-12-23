@@ -47,6 +47,14 @@ const json = (status, body, extraHeaders = {}) => ({
   headers: { ...JSON_HEADERS, ...extraHeaders },
   body: JSON.stringify(body),
 });
+export const acceptsGzip = (headers) => /\bgzip\b/i.test(headers['accept-encoding'] || '');
+
+// AWS ends a cut stream like a finished one. Only the missing end of a gzip body shows the caller
+// that rows are missing, so row downloads are never sent uncompressed.
+const gzipRefusal = (request) =>
+  acceptsGzip(request.headers)
+    ? null
+    : json(406, { msg: 'Row downloads need the header Accept-Encoding: gzip', code: 'PiiProxyGzipRequired' });
 const blocked = (reason) => json(403, { msg: reason, code: 'PiiProxyBlocked' });
 
 const notConfigured = (what) => json(503, { msg: `${what} is not stored in the PII proxy yet`, code: 'PiiProxyNotConfigured' });
@@ -359,8 +367,8 @@ export async function handle(request, deps) {
   const routes = createRoutes(deps);
   if (method === 'GET') {
     if (METADATA_ROUTES.some((route) => route.test(path))) return routes.metadata(request);
-    if (path === LIST_USERS_ROUTE) return routes.listUsers(request);
-    if (path === EXPORT_ROUTE) return routes.exportData(request);
+    if (path === LIST_USERS_ROUTE) return gzipRefusal(request) || routes.listUsers(request);
+    if (path === EXPORT_ROUTE) return gzipRefusal(request) || routes.exportData(request);
     if (USER_ROUTE.test(path)) return routes.user(request);
   }
   if (method === 'POST') {

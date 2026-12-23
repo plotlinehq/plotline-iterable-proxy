@@ -211,7 +211,7 @@ const request = (method, path, overrides = {}) => ({
   method,
   path,
   query: '',
-  headers: { 'api-key': PROXY_KEY },
+  headers: { 'api-key': PROXY_KEY, 'accept-encoding': 'gzip' },
   body: '',
   ...overrides,
 });
