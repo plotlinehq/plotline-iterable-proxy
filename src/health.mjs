@@ -1,5 +1,7 @@
 // GET /health: says which parts of the proxy work. Returns statuses only, never Iterable data.
 
+import { NO_LIMITS } from './limits.mjs';
+
 const ITERABLE_PROBE_PATH = '/api/channels';
 const ITERABLE_PROBE_TIMEOUT_MS = 10000;
 // Any well-formed address works: the check only needs the table to answer.
@@ -49,6 +51,9 @@ export async function checkHealth(deps) {
       settings: {
         readOnly: deps.readOnly === true,
         webhookForwarding: Boolean(deps.webhookForwardUrl),
+        originSecretRequired: typeof deps.originSecret === 'string',
+        webhookSecretChecked: typeof deps.webhookSecret === 'string',
+        limits: deps.limits || NO_LIMITS,
         iterableRegion: deps.iterableBaseUrl.includes('.eu.') ? 'EU' : 'US',
       },
     },
