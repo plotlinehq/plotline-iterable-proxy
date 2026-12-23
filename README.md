@@ -140,6 +140,11 @@ allowed_user_fields = ["plan", "signupDate"]
 | `blocked_fields` | Extra field names to remove everywhere. |
 | `read_only` | If `true`, sends and profile writes are refused; Plotline can only read. Useful for a first trial. |
 | `iterable_region` | `US` or `EU`. |
+| `require_origin_secret` | If `true`, requests that skip your front door are refused. See "Put the proxy behind Cloudflare". |
+| `verify_webhook_secret` | If `true`, `/webhook` refuses requests without the Plotline webhook secret. See step 5. |
+| `max_export_hours` | Longest time range one export can cover. `0` (default): no limit. Plotline's regular sync asks for up to 6 hours. |
+| `max_rows_per_request` | Most rows one export or list request can return. `0` (default): no limit. |
+| `max_rows_per_day` | Most export and list rows returned per UTC day. `0` (default): no limit. |
 | `plotline_webhook_url` | The Plotline callback URL Plotline gives you. Leave empty to disable webhook forwarding. |
 | `aws_region` | AWS region to deploy to. Leave it out to use `AWS_REGION` from your shell (see "Before you start"). |
 | `name` | Prefix for every resource name. Default `plotline-iterable-proxy`. |
@@ -257,8 +262,30 @@ In this order:
    add the secret Plotline gave you, either as the header `x-plotline-webhook-secret`
    or as Basic auth with the secret as the password (see "Headers").
    The proxy forwards only those two headers to Plotline, unchanged. The webhook
-   route does not use the proxy key, and the proxy does not check the secret
-   header itself: Plotline checks it and rejects a webhook without it.
+   route does not use the proxy key. Plotline always checks the secret and rejects
+   a webhook without it.
+4. Optional: have the proxy check the secret too. Set `verify_webhook_secret = true`,
+   apply, then store the secret. Until it is stored, `/webhook` answers `503`.
+
+   ```
+   aws secretsmanager put-secret-value \
+     --secret-id plotline-iterable-proxy/webhook-secret \
+     --secret-string 'THE_WEBHOOK_SECRET'
+   ```
+
+### Put the proxy behind Cloudflare
+
+The Lambda URL stays public even with Cloudflare in front, so give the proxy a way
+to refuse requests that skip it:
+
+1. Set `require_origin_secret = true` and apply.
+2. Store a long random value in the secret `plotline-iterable-proxy/origin-secret`
+   (same command as above). Until it is stored, every request gets `503`.
+3. In Cloudflare, add a request header rule that **sets** `x-proxy-origin-secret` to that value.
+
+Every route, `/webhook` and `/health` included, then answers `403` without the header.
+If you changed `name`, use it in place of `plotline-iterable-proxy` in the secret names.
+A stored value that you later change is picked up when the Lambda next restarts.
 
 ### Changing a key later
 
@@ -335,14 +362,28 @@ All of the code that runs in your account is in `src/`:
 - One request can run for at most 15 minutes (AWS Lambda limit).
 - Responses are streamed, so they are not limited to Lambda's 6 MB buffered
   response size. AWS still cuts a streamed response at 200 MB, so the proxy
-  compresses streamed responses (gzip) for callers that accept it; that limit
+  compresses exports and list reads (gzip); that limit
   then applies to the compressed size. An export too large for one request
   (200 MB compressed, or 15 minutes) arrives incomplete, and Plotline has to
   ask for a shorter time window.
+- Exports and list reads need the header `Accept-Encoding: gzip`, and get `406`
+  without it. AWS ends a broken stream like a finished one, so the missing end of
+  the gzip data is what tells the caller that rows are missing. The caller must
+  treat incomplete gzip data as an error. Plotline's sync does. Cloudflare unpacks
+  gzip for a caller that did not ask for it, which hides the missing end, so every
+  caller must send this header itself.
+- A slow download gets a blank line every 5 seconds, so a front door does not close
+  it as idle. Callers must skip blank lines. Plotline's sync does.
 - A user whose Iterable `userId` is itself an email address is left out of
   every response, because the ID cannot be passed on without leaking the address.
 - Email templates reach Plotline without their sender address, so the sender
   has to be set again in Plotline for a template imported from Iterable.
+
+- **Going over a row limit breaks the download** instead of ending it early, so an
+  incomplete export is never mistaken for a full one. Once the daily limit is
+  reached, exports and list reads get `429` until the next UTC day. Rows of a broken
+  download still count, so set the limits well above your normal volume. Single-user
+  reads and project metadata are not counted.
 
 ## Update
 

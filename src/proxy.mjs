@@ -1,9 +1,9 @@
 // Request routing. Only the routes listed here reach Iterable; everything else
 // is refused. No route returns an email address, phone number or device token.
 
-import { timingSafeEqual } from 'node:crypto';
-
 import { checkHealth } from './health.mjs';
+import { NO_LIMITS, dailyLimitReached, limitExportWindow, limitRows } from './limits.mjs';
+import { NOT_STORED, WRONG, checkOrigin, checkWebhookSecret, secretsMatch } from './secrets.mjs';
 import { sanitizeEvent, sanitizeUser, sanitizeWebhook, userIdIsPersonal } from './sanitize.mjs';
 
 const JSON_HEADERS = { 'content-type': 'application/json' };
@@ -47,12 +47,33 @@ const json = (status, body, extraHeaders = {}) => ({
   headers: { ...JSON_HEADERS, ...extraHeaders },
   body: JSON.stringify(body),
 });
+export const acceptsGzip = (headers) => /\bgzip\b/i.test(headers['accept-encoding'] || '');
+
+// AWS ends a cut stream like a finished one. Only the missing end of a gzip body shows the caller
+// that rows are missing, so row downloads are never sent uncompressed.
+const gzipRefusal = (request) =>
+  acceptsGzip(request.headers)
+    ? null
+    : json(406, { msg: 'Row downloads need the header Accept-Encoding: gzip', code: 'PiiProxyGzipRequired' });
 const blocked = (reason) => json(403, { msg: reason, code: 'PiiProxyBlocked' });
 
-function keysMatch(candidate, expected) {
-  const a = Buffer.from(String(candidate || ''));
-  const b = Buffer.from(String(expected || ''));
-  return b.length > 0 && a.length === b.length && timingSafeEqual(a, b);
+const notConfigured = (what) => json(503, { msg: `${what} is not stored in the PII proxy yet`, code: 'PiiProxyNotConfigured' });
+
+// Refuses a request that did not come through the customer's own front door (such as Cloudflare).
+function originRefusal(request, deps) {
+  const result = checkOrigin(request.headers, deps.originSecret);
+  if (result === NOT_STORED) return notConfigured('The origin secret');
+  if (result !== WRONG) return null;
+  deps.log({ refused: 'origin-secret', method: request.method });
+  return json(403, { msg: 'Requests must come through the configured front door', code: 'PiiProxyOrigin' });
+}
+
+function webhookRefusal(request, deps) {
+  const result = checkWebhookSecret(request.headers, deps.webhookSecret);
+  if (result === NOT_STORED) return notConfigured('The webhook secret');
+  if (result !== WRONG) return null;
+  deps.log({ route: WEBHOOK_ROUTE, refused: 'webhook-secret' });
+  return json(401, { msg: 'Invalid webhook secret', code: 'BadWebhookSecret' });
 }
 
 // Template bodies are the brand's own content (footers carry support addresses),
@@ -107,7 +128,7 @@ async function* lines(byteStream) {
 }
 
 function createRoutes(deps) {
-  const { iterableBaseUrl, iterableApiKey, config, fetchImpl, log, identityStore } = deps;
+  const { iterableBaseUrl, iterableApiKey, config, fetchImpl, log, identityStore, limits = NO_LIMITS, usageStore } = deps;
 
   const callIterable = (path, query, init = {}) =>
     fetchImpl(`${iterableBaseUrl}${path}${query ? `?${query}` : ''}`, {
@@ -201,7 +222,16 @@ function createRoutes(deps) {
     return safe;
   };
 
+  const limited = (rows) => limitRows(rows, limits, usageStore, log);
+  const dailyRefusal = async () => {
+    if (!(await dailyLimitReached(limits, usageStore))) return null;
+    log({ refused: 'daily-row-limit' });
+    return json(429, { msg: 'The daily row limit of this PII proxy is reached', code: 'PiiProxyDailyLimit' });
+  };
+
   const listUsers = async (request) => {
+    const refusal = await dailyRefusal();
+    if (refusal) return refusal;
     const params = new URLSearchParams(request.query);
     params.set('preferUserId', 'true');
     const response = await callIterable(request.path, params.toString());
@@ -227,7 +257,7 @@ function createRoutes(deps) {
       for (const userId of await resolveMembers(emails, counts)) yield `${userId}\n`;
       log({ route: LIST_USERS_ROUTE, ...counts });
     }
-    return { status: 200, headers: TEXT_HEADERS, body: members() };
+    return { status: 200, headers: TEXT_HEADERS, body: limited(members()) };
   };
 
   const user = async (request) => {
@@ -247,7 +277,11 @@ function createRoutes(deps) {
     if (!isUser && !EVENT_EXPORT_TYPES.has(dataType)) {
       return blocked(`Export of dataTypeName "${dataType}" is not allowed`);
     }
-    const response = await callIterable(request.path, params.toString());
+    const window = limitExportWindow(params, limits.maxExportHours);
+    if (window.error) return json(400, { msg: window.error, code: 'PiiProxyExportWindow' });
+    const refusal = await dailyRefusal();
+    if (refusal) return refusal;
+    const response = await callIterable(request.path, window.params.toString());
     if (!response.ok) return upstreamError(response);
     async function* rows() {
       let kept = 0;
@@ -276,7 +310,7 @@ function createRoutes(deps) {
       if (pairs.length > 0) await identityStore.save(pairs);
       log({ route: EXPORT_ROUTE, dataType, kept, dropped });
     }
-    return { status: 200, headers: NDJSON_HEADERS, body: rows() };
+    return { status: 200, headers: NDJSON_HEADERS, body: limited(rows()) };
   };
 
   return { metadata, send, bulkUpdate, listUsers, user, exportData };
@@ -314,9 +348,13 @@ async function forwardWebhook(request, deps) {
 // returns: { status, headers, body } where body is a string or an async iterable of strings.
 export async function handle(request, deps) {
   const { method, path } = request;
-  if (method === 'POST' && path === WEBHOOK_ROUTE) return forwardWebhook(request, deps);
+  const refusal = originRefusal(request, deps);
+  if (refusal) return refusal;
+  if (method === 'POST' && path === WEBHOOK_ROUTE) {
+    return webhookRefusal(request, deps) || forwardWebhook(request, deps);
+  }
 
-  if (!keysMatch(request.headers['api-key'], deps.proxyKey)) {
+  if (!secretsMatch(request.headers['api-key'], deps.proxyKey)) {
     return json(401, { msg: 'Invalid API key', code: 'BadApiKey' });
   }
   if (method === 'GET' && path === HEALTH_ROUTE) {
@@ -329,8 +367,8 @@ export async function handle(request, deps) {
   const routes = createRoutes(deps);
   if (method === 'GET') {
     if (METADATA_ROUTES.some((route) => route.test(path))) return routes.metadata(request);
-    if (path === LIST_USERS_ROUTE) return routes.listUsers(request);
-    if (path === EXPORT_ROUTE) return routes.exportData(request);
+    if (path === LIST_USERS_ROUTE) return gzipRefusal(request) || routes.listUsers(request);
+    if (path === EXPORT_ROUTE) return gzipRefusal(request) || routes.exportData(request);
     if (USER_ROUTE.test(path)) return routes.user(request);
   }
   if (method === 'POST') {

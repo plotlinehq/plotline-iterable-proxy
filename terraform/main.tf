@@ -46,6 +46,23 @@ resource "aws_secretsmanager_secret_version" "proxy_key" {
   secret_string = random_password.proxy_key.result
 }
 
+# Optional secrets. Like the Iterable key, Terraform creates only the empty container.
+resource "aws_secretsmanager_secret" "origin" {
+  count                   = var.require_origin_secret ? 1 : 0
+  name                    = "${var.name}/origin-secret"
+  description             = "Value of the x-proxy-origin-secret header added by your front door."
+  recovery_window_in_days = var.secret_recovery_window_days
+  tags                    = local.tags
+}
+
+resource "aws_secretsmanager_secret" "webhook" {
+  count                   = var.verify_webhook_secret ? 1 : 0
+  name                    = "${var.name}/webhook-secret"
+  description             = "Webhook secret from Plotline, checked on /webhook."
+  recovery_window_in_days = var.secret_recovery_window_days
+  tags                    = local.tags
+}
+
 # --- Email -> userId lookup table ----------------------------------------------
 # Lets the proxy answer "who is in this list" with user IDs when Iterable
 # reports members by email. Emails are stored as SHA-256 hashes only.
@@ -88,19 +105,23 @@ resource "aws_iam_role" "proxy" {
   tags               = local.tags
 }
 
-# The function can write its own logs and read its two secrets. Nothing else.
+# The function can write its own logs and read its own secrets. Nothing else.
 data "aws_iam_policy_document" "proxy" {
   statement {
     actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
     resources = ["${aws_cloudwatch_log_group.proxy.arn}:*"]
   }
   statement {
-    actions   = ["dynamodb:BatchGetItem", "dynamodb:BatchWriteItem"]
+    actions   = ["dynamodb:BatchGetItem", "dynamodb:BatchWriteItem", "dynamodb:GetItem", "dynamodb:UpdateItem"]
     resources = [aws_dynamodb_table.identity.arn]
   }
   statement {
-    actions   = ["secretsmanager:GetSecretValue"]
-    resources = [aws_secretsmanager_secret.iterable_key.arn, aws_secretsmanager_secret.proxy_key.arn]
+    actions = ["secretsmanager:GetSecretValue"]
+    resources = concat(
+      [aws_secretsmanager_secret.iterable_key.arn, aws_secretsmanager_secret.proxy_key.arn],
+      aws_secretsmanager_secret.origin[*].arn,
+      aws_secretsmanager_secret.webhook[*].arn,
+    )
   }
 }
 
@@ -135,6 +156,11 @@ resource "aws_lambda_function" "proxy" {
       PLOTLINE_WEBHOOK_URL    = var.plotline_webhook_url
       IDENTITY_TABLE          = aws_dynamodb_table.identity.name
       READ_ONLY               = tostring(var.read_only)
+      ORIGIN_SECRET_ARN       = join("", aws_secretsmanager_secret.origin[*].arn)
+      WEBHOOK_SECRET_ARN      = join("", aws_secretsmanager_secret.webhook[*].arn)
+      MAX_EXPORT_HOURS        = format("%d", var.max_export_hours)
+      MAX_ROWS_PER_REQUEST    = format("%d", var.max_rows_per_request)
+      MAX_ROWS_PER_DAY        = format("%d", var.max_rows_per_day)
       FILTER_CONFIG = jsonencode({
         allowedUserFields      = var.allowed_user_fields
         allowedEvents          = var.allowed_events

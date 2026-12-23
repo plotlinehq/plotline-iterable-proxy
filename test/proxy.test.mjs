@@ -211,7 +211,7 @@ const request = (method, path, overrides = {}) => ({
   method,
   path,
   query: '',
-  headers: { 'api-key': PROXY_KEY },
+  headers: { 'api-key': PROXY_KEY, 'accept-encoding': 'gzip' },
   body: '',
   ...overrides,
 });
@@ -519,7 +519,7 @@ test('health: all parts working gives 200 and reports settings, with no Iterable
     Object.fromEntries(Object.entries(body.checks).map(([name, check]) => [name, check.ok])),
     { iterableKey: true, iterableApi: true, identityTable: true },
   );
-  assert.deepEqual(body.settings, { readOnly: true, webhookForwarding: true, iterableRegion: 'EU' });
+  assert.deepEqual(body.settings, { readOnly: true, webhookForwarding: true, originSecretRequired: false, webhookSecretChecked: false, limits: { maxExportHours: 0, maxRowsPerRequest: 0, maxRowsPerDay: 0 }, iterableRegion: 'EU' });
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, 'https://api.eu.iterable.com/api/channels');
   assert.equal(calls[0].init.headers['Api-Key'], 'real-iterable-key');
