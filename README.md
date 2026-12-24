@@ -46,7 +46,7 @@ a webhook without it.
 ## Quick start
 
 ```
-git clone --branch v1.0.0 https://github.com/plotlinehq/plotline-iterable-proxy.git
+git clone --branch v1.1.0 https://github.com/plotlinehq/plotline-iterable-proxy.git
 cd plotline-iterable-proxy/terraform
 export AWS_REGION=us-east-1
 terraform init
@@ -62,8 +62,8 @@ described under [Deploy](#deploy).
 | Request | Behaviour |
 |---|---|
 | List campaigns, templates, lists, channels, message types | Passed through. Staff email addresses are removed. |
-| Send email / SMS / push (`/api/{email,sms,push}/target`) | Allowed only when addressed by `recipientUserId`. A request addressed by email is refused. |
-| Write a field on users (`/api/users/bulkUpdate`) | Allowed only when addressed by `userId`. |
+| Send email / SMS / push (`/api/{email,sms,push}/target`) | Allowed only when addressed by `recipientUserId`. A request addressed by email is refused. You can limit which campaigns and how many, see "Limit sends and profile writes". |
+| Write a field on users (`/api/users/bulkUpdate`) | Allowed only when addressed by `userId`. You can limit which fields and how many users. |
 | Members of a list (`/api/lists/getUsers`) | Returns user IDs only. When Iterable reports a member by email, the proxy converts it to the user ID inside your account (see "Email to user ID table"). A member with no user ID is left out. |
 | One user's profile (`/api/users/byUserId/{id}`) | Returned after filtering (see below). |
 | Export of users and events (`/api/export/data.json`) | Each row is filtered (see below). Only `user`, `customEvent`, `purchase`, `emailSubscribe`, `emailUnSubscribe` can be exported. |
@@ -145,6 +145,10 @@ allowed_user_fields = ["plan", "signupDate"]
 | `max_export_hours` | Longest time range one export can cover. `0` (default): no limit. Plotline's regular sync asks for up to 6 hours. |
 | `max_rows_per_request` | Most rows one export or list request can return. `0` (default): no limit. |
 | `max_rows_per_day` | Most export and list rows returned per UTC day. `0` (default): no limit. |
+| `allowed_send_campaigns` | If set, ONLY these Iterable campaign IDs can be sent. |
+| `max_sends_per_minute`, `max_sends_per_day` | Most messages per clock minute and per UTC day, over email, SMS and push together. `0` (default): no limit. |
+| `allowed_write_fields` | If set, ONLY these user profile fields can be written. |
+| `max_profile_writes_per_minute`, `max_profile_writes_per_day` | Most user profiles written per clock minute and per UTC day. `0` (default): no limit. |
 | `plotline_webhook_url` | The Plotline callback URL Plotline gives you. Leave empty to disable webhook forwarding. |
 | `aws_region` | AWS region to deploy to. Leave it out to use `AWS_REGION` from your shell (see "Before you start"). |
 | `name` | Prefix for every resource name. Default `plotline-iterable-proxy`. |
@@ -171,7 +175,7 @@ export AWS_REGION=us-east-1   # or eu-west-1, ap-south-1, ...
 ### 1. Create the resources
 
 ```
-git clone --branch v1.0.0 https://github.com/plotlinehq/plotline-iterable-proxy.git
+git clone --branch v1.1.0 https://github.com/plotlinehq/plotline-iterable-proxy.git
 cd plotline-iterable-proxy/terraform
 terraform init
 terraform apply
@@ -287,6 +291,31 @@ Every route, `/webhook` and `/health` included, then answers `403` without the h
 If you changed `name`, use it in place of `plotline-iterable-proxy` in the secret names.
 A stored value that you later change is picked up when the Lambda next restarts.
 
+### Limit sends and profile writes
+
+These apply once `read_only` is off. For example, in `terraform/terraform.tfvars`:
+
+```
+allowed_send_campaigns     = [1234567, 1234568]
+max_sends_per_minute       = 500
+max_sends_per_day          = 50000
+allowed_write_fields       = ["plotline_bucket"]
+max_profile_writes_per_day = 100000
+```
+
+- **What a campaign ID covers.** Plotline sends through one Iterable campaign per
+  channel and puts the message content in each request. The list controls which
+  Iterable campaigns can be used. It does not check the content of a message.
+- **Use the volume limits as a safety ceiling, well above your normal volume.** A send
+  over the limit gets `429` and is not queued by the proxy. Plotline tries a refused
+  email or push once more and does not retry an SMS, so messages over the limit can be lost.
+- Every accepted request counts, even if Iterable then rejects it.
+- While a send limit is on, scheduled sends (`sendAt`) are refused, because they would
+  be delivered in another minute or day than the one they counted in. Plotline does not use them.
+- Plotline writes up to 1000 users per request, and a request passes whole or not at
+  all. A profile write limit below 1000 can refuse all of them.
+- If the counter cannot be read, the request is refused.
+
 ### Changing a key later
 
 To replace the Iterable key, repeat step 2. To replace the proxy key:
@@ -338,7 +367,7 @@ For anything else, contact your Plotline account team.
 From the repository root:
 
 ```
-node --test test/proxy.test.mjs
+node --test
 ```
 
 The tests feed the filter rows containing emails, names, phone numbers, device
@@ -354,6 +383,7 @@ All of the code that runs in your account is in `src/`:
 | `lambda.mjs` | Turns a Lambda URL request into a proxy request and streams the answer back. |
 | `proxy.mjs` | The rules: which requests are allowed, refused, or rewritten. |
 | `sanitize.mjs` | The filter that removes personal data. |
+| `writeControls.mjs` | The limits on sends and profile writes. |
 | `identity.mjs` | The email to user ID table. |
 | `health.mjs` | The health report. |
 
@@ -391,11 +421,11 @@ Each version is a git tag, and [CHANGELOG.md](CHANGELOG.md) lists what changed i
 Nothing changes in your account until you check out a new version and apply it.
 Your keys, URL and settings stay the same.
 
-From the repository folder, with the version you want in place of `v1.0.0`:
+From the repository folder, with the version you want in place of `v1.1.0`:
 
 ```
 git fetch --tags
-git checkout v1.0.0
+git checkout v1.1.0
 cd terraform
 terraform init
 terraform plan
