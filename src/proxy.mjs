@@ -5,6 +5,14 @@ import { checkHealth } from './health.mjs';
 import { NO_LIMITS, dailyLimitReached, limitExportWindow, limitRows } from './limits.mjs';
 import { NOT_STORED, WRONG, checkOrigin, checkWebhookSecret, secretsMatch } from './secrets.mjs';
 import { sanitizeEvent, sanitizeUser, sanitizeWebhook, userIdIsPersonal } from './sanitize.mjs';
+import {
+  NO_WRITE_CONTROLS,
+  campaignAllowed,
+  fieldsAllowed,
+  reserveProfileWrites,
+  reserveSend,
+  scheduledSendRefused,
+} from './writeControls.mjs';
 
 const JSON_HEADERS = { 'content-type': 'application/json' };
 const NDJSON_HEADERS = { 'content-type': 'application/x-ndjson' };
@@ -55,7 +63,7 @@ const gzipRefusal = (request) =>
   acceptsGzip(request.headers)
     ? null
     : json(406, { msg: 'Row downloads need the header Accept-Encoding: gzip', code: 'PiiProxyGzipRequired' });
-const blocked = (reason) => json(403, { msg: reason, code: 'PiiProxyBlocked' });
+const blocked = (reason, code = 'PiiProxyBlocked') => json(403, { msg: reason, code });
 
 const notConfigured = (what) => json(503, { msg: `${what} is not stored in the PII proxy yet`, code: 'PiiProxyNotConfigured' });
 
@@ -94,6 +102,19 @@ function scrubMetadata(value, key = '') {
   return value.replace(EMAIL_IN_TEXT, '[redacted]');
 }
 
+// Returns null for anything that is not a JSON object.
+function parseObject(raw) {
+  try {
+    const value = JSON.parse(raw || '');
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+// One ID, never a list, so one counted send or write is one user.
+const isUserId = (value) => (typeof value === 'string' || typeof value === 'number') && Boolean(value);
+
 const redactText = (text) => String(text).replace(EMAIL_IN_TEXT, '[redacted]');
 
 function retryHeaders(response) {
@@ -129,6 +150,7 @@ async function* lines(byteStream) {
 
 function createRoutes(deps) {
   const { iterableBaseUrl, iterableApiKey, config, fetchImpl, log, identityStore, limits = NO_LIMITS, usageStore } = deps;
+  const { writeControls = NO_WRITE_CONTROLS, now = () => new Date() } = deps;
 
   const callIterable = (path, query, init = {}) =>
     fetchImpl(`${iterableBaseUrl}${path}${query ? `?${query}` : ''}`, {
@@ -142,16 +164,27 @@ function createRoutes(deps) {
     return json(200, scrubMetadata(await response.json()));
   };
 
+  const overLimit = ({ refused, secondsLeft }, what, code) => {
+    log({ refused });
+    return json(429, { msg: `The limit on ${what} of this PII proxy is reached`, code }, { 'retry-after': String(secondsLeft) });
+  };
+
   const send = async (request) => {
-    let body;
-    try {
-      body = JSON.parse(request.body || '');
-    } catch {
-      return json(400, { msg: 'Body is not valid JSON', code: 'BadJsonBody' });
-    }
-    if (!body.recipientUserId || body.recipientEmail !== undefined) {
+    const body = parseObject(request.body);
+    if (!body) return json(400, { msg: 'Body is not a JSON object', code: 'BadJsonBody' });
+    if (!isUserId(body.recipientUserId) || body.recipientEmail !== undefined) {
       return blocked('Sends must be addressed by recipientUserId only');
     }
+    if (!campaignAllowed(body, writeControls)) {
+      log({ refused: 'campaign-not-allowed', route: request.path });
+      return blocked('This campaign is not on the approved list of the PII proxy', 'PiiProxyCampaignNotAllowed');
+    }
+    if (scheduledSendRefused(body, writeControls)) {
+      log({ refused: 'scheduled-send', route: request.path });
+      return blocked('Scheduled sends (sendAt) are refused while a send limit is on', 'PiiProxyScheduledSend');
+    }
+    const reached = await reserveSend(writeControls, usageStore, now());
+    if (reached) return overLimit(reached, 'sends', 'PiiProxySendLimit');
     const response = await callIterable(request.path, '', {
       method: 'POST',
       headers: JSON_HEADERS,
@@ -162,16 +195,18 @@ function createRoutes(deps) {
   };
 
   const bulkUpdate = async (request) => {
-    let body;
-    try {
-      body = JSON.parse(request.body || '');
-    } catch {
-      return json(400, { msg: 'Body is not valid JSON', code: 'BadJsonBody' });
-    }
+    const body = parseObject(request.body);
+    if (!body) return json(400, { msg: 'Body is not a JSON object', code: 'BadJsonBody' });
     const users = Array.isArray(body.users) ? body.users : null;
-    if (!users || users.some((user) => !user || !user.userId || user.email !== undefined)) {
+    if (!users || users.some((user) => !user || !isUserId(user.userId) || user.email !== undefined)) {
       return blocked('bulkUpdate users must be addressed by userId only');
     }
+    if (!fieldsAllowed(users, writeControls)) {
+      log({ refused: 'field-not-allowed', route: request.path });
+      return blocked('The write holds a profile field that is not on the approved list of the PII proxy', 'PiiProxyFieldNotAllowed');
+    }
+    const reached = await reserveProfileWrites(users.length, writeControls, usageStore, now());
+    if (reached) return overLimit(reached, 'profile writes', 'PiiProxyProfileWriteLimit');
     const response = await callIterable(request.path, '', {
       method: 'POST',
       headers: JSON_HEADERS,
@@ -319,12 +354,8 @@ function createRoutes(deps) {
 // Iterable -> this Lambda -> Plotline. The email is removed before forwarding.
 async function forwardWebhook(request, deps) {
   if (!deps.webhookForwardUrl) return json(404, { msg: 'Webhook forwarding is not configured' });
-  let body;
-  try {
-    body = JSON.parse(request.body || '');
-  } catch {
-    return json(400, { msg: 'Body is not valid JSON', code: 'BadJsonBody' });
-  }
+  const body = parseObject(request.body);
+  if (!body) return json(400, { msg: 'Body is not a JSON object', code: 'BadJsonBody' });
   const headers = { ...JSON_HEADERS };
   for (const name of ['authorization', 'x-plotline-webhook-secret']) {
     if (request.headers[name]) headers[name] = request.headers[name];
