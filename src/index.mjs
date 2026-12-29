@@ -9,6 +9,7 @@ import { createHandler } from './lambda.mjs';
 import { parseLimits } from './limits.mjs';
 import { parseConfig } from './sanitize.mjs';
 import { createUsageStore } from './usage.mjs';
+import { needsCounter, parseWriteControls } from './writeControls.mjs';
 
 const REQUIRED_ENV = ['ITERABLE_KEY_SECRET_ARN', 'PROXY_KEY_SECRET_ARN', 'ITERABLE_BASE_URL'];
 const ALLOWED_ITERABLE_HOSTS = new Set(['https://api.iterable.com', 'https://api.eu.iterable.com']);
@@ -44,7 +45,9 @@ async function loadDeps() {
   ]);
   if (!proxyKey) throw new Error('The proxy key secret must have a value');
   const limits = parseLimits(process.env);
-  if (limits.maxRowsPerDay > 0 && !process.env.IDENTITY_TABLE) throw new Error('MAX_ROWS_PER_DAY needs IDENTITY_TABLE');
+  const writeControls = parseWriteControls(process.env.WRITE_CONTROLS);
+  const counts = limits.maxRowsPerDay > 0 || needsCounter(writeControls);
+  if (counts && !process.env.IDENTITY_TABLE) throw new Error('Daily and per-minute limits need IDENTITY_TABLE');
 
   const deps = Object.freeze({
     iterableBaseUrl: process.env.ITERABLE_BASE_URL,
@@ -53,8 +56,9 @@ async function loadDeps() {
     originSecret,
     webhookSecret,
     limits,
+    writeControls,
     usageStore:
-      limits.maxRowsPerDay > 0
+      counts
         ? createUsageStore(process.env.IDENTITY_TABLE, new DynamoDBClient({}), { GetItemCommand, UpdateItemCommand })
         : null,
     config: parseConfig(process.env.FILTER_CONFIG),

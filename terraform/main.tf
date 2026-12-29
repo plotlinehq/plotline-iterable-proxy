@@ -77,6 +77,12 @@ resource "aws_dynamodb_table" "identity" {
     type = "S"
   }
 
+  # Removes old send and profile write counters. Email hashes have no expiresAt, so they stay.
+  ttl {
+    attribute_name = "expiresAt"
+    enabled        = true
+  }
+
   server_side_encryption {
     enabled = true
   }
@@ -161,6 +167,14 @@ resource "aws_lambda_function" "proxy" {
       MAX_EXPORT_HOURS        = format("%d", var.max_export_hours)
       MAX_ROWS_PER_REQUEST    = format("%d", var.max_rows_per_request)
       MAX_ROWS_PER_DAY        = format("%d", var.max_rows_per_day)
+      WRITE_CONTROLS = jsonencode({
+        allowedSendCampaigns      = var.allowed_send_campaigns
+        allowedWriteFields        = var.allowed_write_fields
+        maxSendsPerMinute         = var.max_sends_per_minute
+        maxSendsPerDay            = var.max_sends_per_day
+        maxProfileWritesPerMinute = var.max_profile_writes_per_minute
+        maxProfileWritesPerDay    = var.max_profile_writes_per_day
+      })
       FILTER_CONFIG = jsonencode({
         allowedUserFields      = var.allowed_user_fields
         allowedEvents          = var.allowed_events

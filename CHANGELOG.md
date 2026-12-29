@@ -3,6 +3,28 @@
 Versions follow [semantic versioning](https://semver.org). A major version means you
 have to change something when you update.
 
+## v1.1.0
+
+### Added
+
+- Optional limits on sends: approved Iterable campaigns (`allowed_send_campaigns`) and
+  volume (`max_sends_per_minute`, `max_sends_per_day`).
+- Optional limits on profile writes: approved fields (`allowed_write_fields`) and
+  volume (`max_profile_writes_per_minute`, `max_profile_writes_per_day`).
+- `/health` reports these settings.
+
+All of these are off by default.
+
+### Fixed
+
+- A send or profile write must name one user ID. A list or an object as the user ID is refused.
+- A send, profile write or webhook whose body is not a JSON object gets `400`.
+
+### When you update
+
+`terraform apply` also turns on item expiry (TTL) for the existing DynamoDB table, used
+only to remove old counters. The email to user ID entries do not expire.
+
 ## v1.0.0 (2026-12-23)
 
 First tagged version.

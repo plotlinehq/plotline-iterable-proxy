@@ -98,6 +98,66 @@ variable "max_rows_per_day" {
   }
 }
 
+variable "allowed_send_campaigns" {
+  description = "If non-empty, only these Iterable campaign IDs can be sent. Empty = any campaign."
+  type        = list(number)
+  default     = []
+  validation {
+    condition     = alltrue([for id in var.allowed_send_campaigns : id > 0 && id <= 9007199254740991 && floor(id) == id])
+    error_message = "allowed_send_campaigns must hold Iterable campaign IDs, which are whole numbers."
+  }
+}
+
+variable "allowed_write_fields" {
+  description = "If non-empty, only these user profile fields can be written. Empty = any field."
+  type        = list(string)
+  default     = []
+  validation {
+    condition     = alltrue([for name in var.allowed_write_fields : trimspace(name) != ""])
+    error_message = "allowed_write_fields must not hold an empty name."
+  }
+}
+
+variable "max_sends_per_minute" {
+  description = "Most messages per clock minute, over email, SMS and push together. 0 = no limit."
+  type        = number
+  default     = 0
+  validation {
+    condition     = var.max_sends_per_minute >= 0 && var.max_sends_per_minute <= 9007199254740991 && floor(var.max_sends_per_minute) == var.max_sends_per_minute
+    error_message = "max_sends_per_minute must be a whole number, 0 or more."
+  }
+}
+
+variable "max_sends_per_day" {
+  description = "Most messages per UTC day, over email, SMS and push together. 0 = no limit."
+  type        = number
+  default     = 0
+  validation {
+    condition     = var.max_sends_per_day >= 0 && var.max_sends_per_day <= 9007199254740991 && floor(var.max_sends_per_day) == var.max_sends_per_day
+    error_message = "max_sends_per_day must be a whole number, 0 or more."
+  }
+}
+
+variable "max_profile_writes_per_minute" {
+  description = "Most user profiles written per clock minute. 0 = no limit. Plotline writes up to 1000 users per request."
+  type        = number
+  default     = 0
+  validation {
+    condition     = var.max_profile_writes_per_minute >= 0 && var.max_profile_writes_per_minute <= 9007199254740991 && floor(var.max_profile_writes_per_minute) == var.max_profile_writes_per_minute
+    error_message = "max_profile_writes_per_minute must be a whole number, 0 or more."
+  }
+}
+
+variable "max_profile_writes_per_day" {
+  description = "Most user profiles written per UTC day. 0 = no limit."
+  type        = number
+  default     = 0
+  validation {
+    condition     = var.max_profile_writes_per_day >= 0 && var.max_profile_writes_per_day <= 9007199254740991 && floor(var.max_profile_writes_per_day) == var.max_profile_writes_per_day
+    error_message = "max_profile_writes_per_day must be a whole number, 0 or more."
+  }
+}
+
 variable "memory_mb" {
   description = "Lambda memory in MB."
   type        = number

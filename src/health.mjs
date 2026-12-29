@@ -1,6 +1,7 @@
 // GET /health: says which parts of the proxy work. Returns statuses only, never Iterable data.
 
 import { NO_LIMITS } from './limits.mjs';
+import { NO_WRITE_CONTROLS } from './writeControls.mjs';
 
 const ITERABLE_PROBE_PATH = '/api/channels';
 const ITERABLE_PROBE_TIMEOUT_MS = 10000;
@@ -54,6 +55,7 @@ export async function checkHealth(deps) {
         originSecretRequired: typeof deps.originSecret === 'string',
         webhookSecretChecked: typeof deps.webhookSecret === 'string',
         limits: deps.limits || NO_LIMITS,
+        writeControls: deps.writeControls || NO_WRITE_CONTROLS,
         iterableRegion: deps.iterableBaseUrl.includes('.eu.') ? 'EU' : 'US',
       },
     },
